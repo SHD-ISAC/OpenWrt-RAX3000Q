@@ -188,8 +188,30 @@ jobs:
 
       - name: Download package sources
         working-directory: openwrt
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: '1000'
+          GIT_HTTP_LOW_SPEED_TIME: '30'
+          GIT_TERMINAL_PROMPT: '0'
         run: |
-          make download -j"$(nproc)" || make download -j1 V=s
+          set -o pipefail
+          if ! timeout 360 make download -j"$(nproc)" V=s 2>&1 | tee /tmp/dl.log; then
+            echo "Parallel download failed or timed out; retrying sequentially (180s cap)..."
+            if ! timeout 180 make download -j1 V=s 2>&1 | tee /tmp/dl-retry.log; then
+              {
+                echo "### Download FAILED (last 80 lines)"
+                echo '```text'
+                tail -n 80 /tmp/dl-retry.log
+                echo '```'
+                echo "### First attempt tail (last 40 lines)"
+                echo '```text'
+                tail -n 40 /tmp/dl.log
+                echo '```'
+              } >> "$GITHUB_STEP_SUMMARY"
+              ERR_TAIL="$( { echo "[retry]"; tail -n 15 /tmp/dl-retry.log; echo "[parallel]"; tail -n 15 /tmp/dl.log; } | tr '\n' ' ' | cut -c1-3500)"
+              echo "::error::${ERR_TAIL}"
+              exit 1
+            fi
+          fi
 
       - name: Compile OpenWrt firmware
         working-directory: openwrt
