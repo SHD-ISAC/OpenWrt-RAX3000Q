@@ -133,12 +133,22 @@ jobs:
         run: |
           set -euo pipefail
           cp ../config/rax3000q.seed .config
+
+          # Pure Kconfig disable for unused Rust host toolchain & Mesa3D Nouveau cbindgen:
+          # USE_CBINDGEN has conditional `prompt ... if RUST_TOOLCHAINOPTS`, so RUST_TOOLCHAINOPTS=y
+          # (which requires DEVEL=y) must be enabled for defconfig to honor disabling Rust/cbindgen.
+          echo "CONFIG_DEVEL=y" >> .config
           if [[ "${USE_CCACHE}" == "true" ]]; then
-            echo "CONFIG_DEVEL=y" >> .config
             echo "CONFIG_CCACHE=y" >> .config
           fi
-          # Skip unused Mesa3D Nouveau host tool (cbindgen-0.28.0-vendor.tar.zst)
-          echo "# CONFIG_USE_CBINDGEN is not set" >> .config
+          cat <<'EOF' >> .config
+          CONFIG_RUST_TOOLCHAINOPTS=y
+          CONFIG_RUST_TOOLCHAIN_NONE=y
+          # CONFIG_RUST_TOOLCHAIN_PREBUILT is not set
+          # CONFIG_RUST_TOOLCHAIN_BUILD is not set
+          # CONFIG_RUST_TOOLCHAIN_HOST is not set
+          # CONFIG_USE_CBINDGEN is not set
+          EOF
 
           BUILD_DATE="$(TZ=Asia/Shanghai date +'%y.%m.%d-%H.%M.%S')"
           REV="$(./scripts/getver.sh 2>/dev/null || true)"
@@ -153,7 +163,15 @@ jobs:
           echo "Injected CONFIG_VERSION_CODE=\"${CUSTOM_VERSION_CODE}\""
 
           make defconfig
-          echo "CBINDGEN state: $(grep 'USE_CBINDGEN' .config || echo 'not present')"
+
+          # Verify pure-Kconfig Rust/cbindgen suppression actually held
+          echo "Rust/cbindgen Kconfig state:"
+          grep -E 'RUST_TOOLCHAIN|USE_CBINDGEN' .config || true
+          if grep -Eq '^CONFIG_(USE_RUST_TOOLCHAIN|USE_CBINDGEN)=y$' .config; then
+            echo "::error::Pure Kconfig failed to disable USE_RUST_TOOLCHAIN/USE_CBINDGEN"
+            exit 1
+          fi
+          echo "::notice::KCONFIG_RUST_OFF $(grep -E 'CONFIG_RUST_TOOLCHAIN_NONE|USE_RUST_TOOLCHAIN|USE_CBINDGEN' .config | tr '\n' ' ')"
 
       - name: Verify final .config (anti-silent-drop gate)
         env:
@@ -182,6 +200,14 @@ jobs:
           restore-keys: |
             ccache-qualcommax-ipq50xx-
 
+      - name: Restore downloaded sources cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: openwrt/dl
+          key: dl-qualcommax-ipq50xx-${{ hashFiles('config/rax3000q.seed', 'patches/*.patch') }}
+          restore-keys: |
+            dl-qualcommax-ipq50xx-
+
       - name: Configure ccache size limit
         if: ${{ inputs.use_ccache }}
         run: |
@@ -199,29 +225,22 @@ jobs:
           set -euo pipefail
           # Savannah git:// (port 9418) can stall indefinitely on CI runners; mirror still passes OpenWrt's exact SHA256 check
           git config --global url."https://github.com/coreutils/gnulib.git".insteadOf "git://git.git.savannah.gnu.org/gnulib.git"
-          # Silence curl progress bars so error logs stay readable; fail fast on stalled mirrors
-          printf 'silent\nshow-error\nspeed-limit = 10000\nspeed-time = 20\nconnect-timeout = 6\nmax-time = 300\n' > "${HOME}/.curlrc"
+          printf 'silent\nshow-error\nspeed-limit = 10000\nspeed-time = 20\nconnect-timeout = 6\nmax-time = 180\n' > "${HOME}/.curlrc"
 
-          # Benchmark OpenWrt sources mirrors (every file is still strictly SHA256-verified by OpenWrt PKG_HASH/PKG_MIRROR_HASH)
+          # Prioritize fast healthy @OPENWRT mirrors (all files remain strictly SHA256-verified by OpenWrt)
           BENCH="$(python3 - <<'PY'
           import subprocess, json
           mirrors = [
               "https://sources.cdn.openwrt.org",
-              "https://sources.openwrt.org",
-              "https://mirror2.openwrt.org/sources",
-              "https://downloads.openwrt.org/sources",
-              "https://archive.openwrt.org/sources",
-              "https://sources.cdn.immortalwrt.org",
               "https://sources.immortalwrt.org",
-              "https://mirrors.aliyun.com/openwrt/sources",
-              "https://mirrors.ustc.edu.cn/openwrt/sources",
-              "https://mirrors.tuna.tsinghua.edu.cn/openwrt/sources",
+              "https://sources.cdn.immortalwrt.org",
+              "https://sources.openwrt.org",
           ]
           results = []
           for m in mirrors:
               url = f"{m}/gnulib-2026.07.04~b22f5a30.tar.zst"
               p = subprocess.run(
-                  ["curl", "-s", "-L", "-r", "0-1048575", "--connect-timeout", "5", "--max-time", "8",
+                  ["curl", "-q", "-s", "-L", "-r", "0-1048575", "--connect-timeout", "5", "--max-time", "8",
                    "-o", "/dev/null", "-w", "%{http_code} %{size_download} %{speed_download} %{time_total}", url],
                   capture_output=True, text=True
               )
@@ -245,36 +264,30 @@ jobs:
               pm["@OPENWRT"] = healthy
               with open(pm_path, "w") as f:
                   json.dump(pm, f, indent="\t")
-          print(" | ".join(f"{m.split('//')[1]}:code={c},sz={sz},spd={spd}B/s,t={t}s" for ok, spd, c, sz, t, m in results))
+          print(" | ".join(f"{m.split('//')[1]}:code={c},spd={spd}B/s" for ok, spd, c, sz, t, m in results))
           PY
           )"
           echo "Mirror benchmark: ${BENCH}"
-          echo "::notice::MIRROR_BENCH ${BENCH}"
 
-          # Drop unused Mesa3D Nouveau host tool cbindgen from tools/Makefile (zero other references in openwrt/openwrt;
-          # openwrt's make download otherwise tries to pull cbindgen-0.28.0-vendor.tar.zst from throttled sources.openwrt.org).
-          sed -i '/cbindgen/d' tools/Makefile
-
-          # ath11k-legacy-firmware (~213 MB) only needs the ~4 MB IPQ5018/QCN6122 subdir for this board;
+          # ath11k-legacy-firmware (~213 MB) only needs the ~4.3 MB IPQ5018/QCN6122 subdir for this board;
           # sparse-checkout at the exact pinned commit avoids multi-minute CDN stalls and zstd --ultra -20 recompression.
           mkdir -p dl
           LEGACY_SUBDIR="ath11k-legacy-firmware-2024-03-14~795809c7"
           LEGACY_COMMIT="795809c7041582bd51bdfaa1f548b916ae8d4382"
           LEGACY_PATH="ath11k-firmware/IPQ5018_QCN6122_QCN6122/hw1.0/2.7.0.1/WLAN.HK.2.7.0.1-01744-QCAHKSWPL_SILICONZ-1"
-          rm -rf "/tmp/${LEGACY_SUBDIR}"
-          git init -q "/tmp/${LEGACY_SUBDIR}"
-          git -C "/tmp/${LEGACY_SUBDIR}" remote add origin https://github.com/quic/upstream-wifi-fw.git
-          git -C "/tmp/${LEGACY_SUBDIR}" sparse-checkout init --cone
-          git -C "/tmp/${LEGACY_SUBDIR}" sparse-checkout set "${LEGACY_PATH}"
-          git -C "/tmp/${LEGACY_SUBDIR}" fetch --depth 1 --filter=blob:none origin "${LEGACY_COMMIT}"
-          git -C "/tmp/${LEGACY_SUBDIR}" checkout FETCH_HEAD
-          GOT_COMMIT="$(git -C "/tmp/${LEGACY_SUBDIR}" rev-parse HEAD)"
-          test "${GOT_COMMIT}" = "${LEGACY_COMMIT}"
-          tar -C /tmp --exclude=.git -c "${LEGACY_SUBDIR}" | zstd -T0 -3 -o "dl/${LEGACY_SUBDIR}.tar.zst"
-          rm -rf "/tmp/${LEGACY_SUBDIR}"
-          # Adjust MIRROR_HASH only for this sparse-packed tarball (cryptographic integrity verified via pinned commit SHA above)
+          if [[ ! -f "dl/${LEGACY_SUBDIR}.tar.zst" ]]; then
+            rm -rf "/tmp/${LEGACY_SUBDIR}"
+            git init -q "/tmp/${LEGACY_SUBDIR}"
+            git -C "/tmp/${LEGACY_SUBDIR}" remote add origin https://github.com/quic/upstream-wifi-fw.git
+            git -C "/tmp/${LEGACY_SUBDIR}" sparse-checkout init --cone
+            git -C "/tmp/${LEGACY_SUBDIR}" sparse-checkout set "${LEGACY_PATH}"
+            git -C "/tmp/${LEGACY_SUBDIR}" fetch --depth 1 --filter=blob:none origin "${LEGACY_COMMIT}"
+            git -C "/tmp/${LEGACY_SUBDIR}" checkout FETCH_HEAD
+            test "$(git -C "/tmp/${LEGACY_SUBDIR}" rev-parse HEAD)" = "${LEGACY_COMMIT}"
+            tar -C /tmp --exclude=.git -c "${LEGACY_SUBDIR}" | zstd -T0 -3 -o "dl/${LEGACY_SUBDIR}.tar.zst"
+            rm -rf "/tmp/${LEGACY_SUBDIR}"
+          fi
           sed -i 's/MIRROR_HASH:=b55bf7204543c7ba87876e84788239b0e47ad62434c5b0d1169526cde36a9daa/MIRROR_HASH:=skip/' package/firmware/ath11k-firmware/Makefile
-          echo "::notice::SPARSE_FW_OK commit=${GOT_COMMIT} size=$(du -sh "dl/${LEGACY_SUBDIR}.tar.zst" | awk '{print $1}')"
 
           if ! timeout 480 make download -j"$(nproc)" V=s 2>&1 | tee /tmp/dl.log; then
             echo "Parallel download failed or timed out; retrying sequentially (240s cap)..."
@@ -310,7 +323,7 @@ jobs:
           fi
           rm -f "${HOME}/.curlrc"
           echo "Downloaded $(ls -1 dl | wc -l) files ($(du -sh dl | awk '{print $1}'))"
-          echo "::notice::DOWNLOAD_OK files=$(ls -1 dl | wc -l) size=$(du -sh dl | awk '{print $1}')"
+          echo "::notice::DOWNLOAD_OK files=$(ls -1 dl | wc -l) size=$(du -sh dl | awk '{print $1}') bench=${BENCH}"
 
       - name: Compile OpenWrt firmware
         working-directory: openwrt
@@ -395,9 +408,6 @@ jobs:
             fi
             echo ""
             echo "=== ath11k smallbuffers evidence ==="
-            if grep -rn "CONFIG_ATH11K_SMALLBUFFERS" openwrt/build_dir/target-aarch64_cortex-a53_musl/mac80211-smallbuffers/ 2>/dev/null | head -n 5; then
-              true
-            fi
             find openwrt/build_dir -path "*mac80211-smallbuffers*/drivers/net/wireless/ath/ath11k/ath11k.ko" -exec ls -lh {} \; 2>/dev/null || true
             find openwrt/build_dir -path "*mac80211-smallbuffers*/drivers/net/wireless/ath/ath11k/.ath11k*.cmd" -exec grep -o "DCONFIG_ATH11K_SMALLBUFFERS" {} \; 2>/dev/null | head -n 3 || true
             echo ""
@@ -435,7 +445,6 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
-          # Emit concise notice annotation so results are readable via REST API too
           NOTICE_MSG="$(awk 'BEGIN{ORS=" | "} /^openwrt_sha=|^version_code=|^OK: |^MISSING: |^PRESENT\? |^ABSENT\? |DCONFIG_ATH11K_SMALLBUFFERS|cmcc_rax3000q-/{print}' "${SUMMARY}" | cut -c1-3500)"
           echo "::notice::${NOTICE_MSG}"
 
