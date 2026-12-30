@@ -197,7 +197,7 @@ jobs:
           # Savannah git:// (port 9418) can stall indefinitely on CI runners; mirror still passes OpenWrt's exact SHA256 check
           git config --global url."https://github.com/coreutils/gnulib.git".insteadOf "git://git.git.savannah.gnu.org/gnulib.git"
           # Silence curl progress bars so error logs stay readable; fail fast on stalled mirrors
-          printf 'silent\nshow-error\nspeed-limit = 10000\nspeed-time = 15\nconnect-timeout = 6\nmax-time = 180\n' > "${HOME}/.curlrc"
+          printf 'silent\nshow-error\nspeed-limit = 10000\nspeed-time = 20\nconnect-timeout = 6\nmax-time = 300\n' > "${HOME}/.curlrc"
 
           # Benchmark OpenWrt sources mirrors (every file is still strictly SHA256-verified by OpenWrt PKG_HASH/PKG_MIRROR_HASH)
           BENCH="$(python3 - <<'PY'
@@ -230,15 +230,12 @@ jobs:
               ok = code in ("200", "206") and sz >= 65536
               results.append((ok, spd, code, sz, t, m))
           results.sort(key=lambda x: (x[0], x[1]), reverse=True)
-          # Only force mirrors into localmirrors if they are genuinely fast (>=100 KB/s);
-          # otherwise let download.pl use fast upstream origins (@GNU, @KERNEL, @GITHUB) first!
           fast = [m for ok, spd, *_, m in results if ok and spd >= 100000]
           healthy = [m for ok, spd, *_, m in results if ok]
           if fast:
               with open("scripts/localmirrors", "w") as f:
                   for m in fast:
                       f.write(m + "\n")
-          # Update projectsmirrors.json @OPENWRT to skip dead (000/404) mirrors and order healthy ones fastest-first
           if healthy:
               pm_path = "scripts/projectsmirrors.json"
               pm = json.load(open(pm_path))
@@ -251,9 +248,66 @@ jobs:
           echo "Mirror benchmark: ${BENCH}"
           echo "::notice::MIRROR_BENCH ${BENCH}"
 
+          # Pre-fetch cbindgen-0.28.0-vendor.tar.zst via parallel 1 MiB Range chunks (absent on ImmortalWrt, slow single-stream on sources.openwrt.org)
+          mkdir -p dl
+          python3 - <<'PY'
+          import concurrent.futures, hashlib, os, subprocess
+
+          fname = "cbindgen-0.28.0-vendor.tar.zst"
+          expected_sha = "eadd868a2ce9ca38de7eeafdcec9c7065ef89b42b32f0839278d55f35c54d1ff"
+          expected_size = 8335949
+          dest = os.path.join("dl", fname)
+          if os.path.isfile(dest) and hashlib.sha256(open(dest, "rb").read()).hexdigest() == expected_sha:
+              print("cbindgen already cached and verified")
+          else:
+              urls = [
+                  f"https://sources.immortalwrt.org/{fname}",
+                  f"https://sources.openwrt.org/{fname}",
+                  f"https://downloads.openwrt.org/sources/{fname}",
+              ]
+              # First try fast mirror in one shot
+              fast_ok = False
+              for u in urls[:1]:
+                  p = subprocess.run(["curl", "-s", "-f", "-L", "--max-time", "20", "-o", dest + ".tmp", u])
+                  if p.returncode == 0 and os.path.isfile(dest + ".tmp"):
+                      if hashlib.sha256(open(dest + ".tmp", "rb").read()).hexdigest() == expected_sha:
+                          os.replace(dest + ".tmp", dest)
+                          fast_ok = True
+                          print(f"Downloaded {fname} from {u}")
+                      else:
+                          os.remove(dest + ".tmp")
+              if not fast_ok:
+                  chunk_size = 1048576
+                  ranges = [(s, min(s + chunk_size - 1, expected_size - 1)) for s in range(0, expected_size, chunk_size)]
+                  src_urls = urls[1:]
+                  def fetch_chunk(idx_rng):
+                      idx, (s, e) = idx_rng
+                      out = f"/tmp/cbindgen_chunk_{idx}"
+                      for attempt in range(4):
+                          u = src_urls[(idx + attempt) % len(src_urls)]
+                          p = subprocess.run(
+                              ["curl", "-q", "-s", "-f", "-L", "-r", f"{s}-{e}", "--connect-timeout", "8", "--max-time", "180", "-o", out, u]
+                          )
+                          if p.returncode == 0 and os.path.isfile(out) and os.path.getsize(out) == (e - s + 1):
+                              return idx, out
+                      raise RuntimeError(f"Failed chunk {idx} ({s}-{e})")
+                  with concurrent.futures.ThreadPoolExecutor(max_workers=len(ranges)) as ex:
+                      done = sorted(ex.map(fetch_chunk, enumerate(ranges)))
+                  with open(dest + ".tmp", "wb") as fout:
+                      for _, path in done:
+                          fout.write(open(path, "rb").read())
+                          os.remove(path)
+                  got = hashlib.sha256(open(dest + ".tmp", "rb").read()).hexdigest()
+                  if got != expected_sha:
+                      os.remove(dest + ".tmp")
+                      raise RuntimeError(f"SHA256 mismatch for {fname}: got {got}, expected {expected_sha}")
+                  os.replace(dest + ".tmp", dest)
+                  print(f"Parallel-fetched and SHA256-verified {fname} ({expected_size} bytes)")
+          PY
+          echo "::notice::CBINDGEN_OK size=$(stat -c%s dl/cbindgen-0.28.0-vendor.tar.zst)"
+
           # ath11k-legacy-firmware (~213 MB) only needs the ~4 MB IPQ5018/QCN6122 subdir for this board;
           # sparse-checkout at the exact pinned commit avoids multi-minute CDN stalls and zstd --ultra -20 recompression.
-          mkdir -p dl
           LEGACY_SUBDIR="ath11k-legacy-firmware-2024-03-14~795809c7"
           LEGACY_COMMIT="795809c7041582bd51bdfaa1f548b916ae8d4382"
           LEGACY_PATH="ath11k-firmware/IPQ5018_QCN6122_QCN6122/hw1.0/2.7.0.1/WLAN.HK.2.7.0.1-01744-QCAHKSWPL_SILICONZ-1"
