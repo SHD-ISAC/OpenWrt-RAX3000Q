@@ -1,0 +1,8 @@
+__pycache__/
+*.py[cod]
+.DS_Store
+openwrt/
+release-assets/
+*.bin
+*.ubi
+*.itb
