@@ -194,9 +194,13 @@ jobs:
           GIT_TERMINAL_PROMPT: '0'
         run: |
           set -o pipefail
-          if ! timeout 360 make download -j"$(nproc)" V=s 2>&1 | tee /tmp/dl.log; then
-            echo "Parallel download failed or timed out; retrying sequentially (180s cap)..."
-            if ! timeout 180 make download -j1 V=s 2>&1 | tee /tmp/dl-retry.log; then
+          # Savannah git:// (port 9418) can stall indefinitely on CI runners; mirror still passes OpenWrt's exact SHA256 check
+          git config --global url."https://github.com/coreutils/gnulib.git".insteadOf "git://git.git.savannah.gnu.org/gnulib.git"
+          # Ensure curl itself never hangs forever on a stalled HTTP mirror
+          printf 'speed-limit = 1000\nspeed-time = 30\nmax-time = 300\n' >> "${HOME}/.curlrc"
+          if ! timeout 600 make download -j"$(nproc)" V=s 2>&1 | tee /tmp/dl.log; then
+            echo "Parallel download failed or timed out; retrying sequentially (240s cap)..."
+            if ! timeout 240 make download -j1 V=s 2>&1 | tee /tmp/dl-retry.log; then
               {
                 echo "### Download FAILED (last 80 lines)"
                 echo '```text'
@@ -212,6 +216,8 @@ jobs:
               exit 1
             fi
           fi
+          rm -f "${HOME}/.curlrc"
+          echo "Downloaded $(ls -1 dl | wc -l) files ($(du -sh dl | awk '{print $1}'))"
 
       - name: Compile OpenWrt firmware
         working-directory: openwrt
