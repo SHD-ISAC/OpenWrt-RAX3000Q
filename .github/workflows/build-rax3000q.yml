@@ -248,63 +248,22 @@ jobs:
           echo "Mirror benchmark: ${BENCH}"
           echo "::notice::MIRROR_BENCH ${BENCH}"
 
-          # Pre-fetch cbindgen-0.28.0-vendor.tar.zst via parallel 1 MiB Range chunks (absent on ImmortalWrt, slow single-stream on sources.openwrt.org)
+          # Best-effort prefetch of cbindgen-0.28.0-vendor.tar.zst from fast mirrors (let make download handle fallback if unavailable)
           mkdir -p dl
-          python3 - <<'PY'
-          import concurrent.futures, hashlib, os, subprocess
-
-          fname = "cbindgen-0.28.0-vendor.tar.zst"
-          expected_sha = "eadd868a2ce9ca38de7eeafdcec9c7065ef89b42b32f0839278d55f35c54d1ff"
-          expected_size = 8335949
-          dest = os.path.join("dl", fname)
-          if os.path.isfile(dest) and hashlib.sha256(open(dest, "rb").read()).hexdigest() == expected_sha:
-              print("cbindgen already cached and verified")
-          else:
-              urls = [
-                  f"https://sources.immortalwrt.org/{fname}",
-                  f"https://sources.openwrt.org/{fname}",
-                  f"https://downloads.openwrt.org/sources/{fname}",
-              ]
-              # First try fast mirror in one shot
-              fast_ok = False
-              for u in urls[:1]:
-                  p = subprocess.run(["curl", "-s", "-f", "-L", "--max-time", "20", "-o", dest + ".tmp", u])
-                  if p.returncode == 0 and os.path.isfile(dest + ".tmp"):
-                      if hashlib.sha256(open(dest + ".tmp", "rb").read()).hexdigest() == expected_sha:
-                          os.replace(dest + ".tmp", dest)
-                          fast_ok = True
-                          print(f"Downloaded {fname} from {u}")
-                      else:
-                          os.remove(dest + ".tmp")
-              if not fast_ok:
-                  chunk_size = 1048576
-                  ranges = [(s, min(s + chunk_size - 1, expected_size - 1)) for s in range(0, expected_size, chunk_size)]
-                  src_urls = urls[1:]
-                  def fetch_chunk(idx_rng):
-                      idx, (s, e) = idx_rng
-                      out = f"/tmp/cbindgen_chunk_{idx}"
-                      for attempt in range(4):
-                          u = src_urls[(idx + attempt) % len(src_urls)]
-                          p = subprocess.run(
-                              ["curl", "-q", "-s", "-f", "-L", "-r", f"{s}-{e}", "--connect-timeout", "8", "--max-time", "180", "-o", out, u]
-                          )
-                          if p.returncode == 0 and os.path.isfile(out) and os.path.getsize(out) == (e - s + 1):
-                              return idx, out
-                      raise RuntimeError(f"Failed chunk {idx} ({s}-{e})")
-                  with concurrent.futures.ThreadPoolExecutor(max_workers=len(ranges)) as ex:
-                      done = sorted(ex.map(fetch_chunk, enumerate(ranges)))
-                  with open(dest + ".tmp", "wb") as fout:
-                      for _, path in done:
-                          fout.write(open(path, "rb").read())
-                          os.remove(path)
-                  got = hashlib.sha256(open(dest + ".tmp", "rb").read()).hexdigest()
-                  if got != expected_sha:
-                      os.remove(dest + ".tmp")
-                      raise RuntimeError(f"SHA256 mismatch for {fname}: got {got}, expected {expected_sha}")
-                  os.replace(dest + ".tmp", dest)
-                  print(f"Parallel-fetched and SHA256-verified {fname} ({expected_size} bytes)")
-          PY
-          echo "::notice::CBINDGEN_OK size=$(stat -c%s dl/cbindgen-0.28.0-vendor.tar.zst)"
+          CBINDGEN_FILE="cbindgen-0.28.0-vendor.tar.zst"
+          CBINDGEN_SHA="eadd868a2ce9ca38de7eeafdcec9c7065ef89b42b32f0839278d55f35c54d1ff"
+          if [[ ! -f "dl/${CBINDGEN_FILE}" ]]; then
+            for base in "https://sources.cdn.openwrt.org" "https://sources.immortalwrt.org" "https://sources.cdn.immortalwrt.org"; do
+              if curl -q -s -f -L --connect-timeout 6 --max-time 60 -o "dl/${CBINDGEN_FILE}.tmp" "${base}/${CBINDGEN_FILE}"; then
+                if [[ "$(sha256sum "dl/${CBINDGEN_FILE}.tmp" | awk '{print $1}')" == "${CBINDGEN_SHA}" ]]; then
+                  mv "dl/${CBINDGEN_FILE}.tmp" "dl/${CBINDGEN_FILE}"
+                  echo "::notice::CBINDGEN_OK mirror=${base#https://} size=$(stat -c%s "dl/${CBINDGEN_FILE}")"
+                  break
+                fi
+                rm -f "dl/${CBINDGEN_FILE}.tmp"
+              fi
+            done
+          fi
 
           # ath11k-legacy-firmware (~213 MB) only needs the ~4 MB IPQ5018/QCN6122 subdir for this board;
           # sparse-checkout at the exact pinned commit avoids multi-minute CDN stalls and zstd --ultra -20 recompression.
