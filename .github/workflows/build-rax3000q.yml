@@ -189,28 +189,47 @@ jobs:
       - name: Download package sources
         working-directory: openwrt
         env:
-          GIT_HTTP_LOW_SPEED_LIMIT: '1000'
+          GIT_HTTP_LOW_SPEED_LIMIT: '10000'
           GIT_HTTP_LOW_SPEED_TIME: '20'
           GIT_TERMINAL_PROMPT: '0'
         run: |
           set -o pipefail
           # Savannah git:// (port 9418) can stall indefinitely on CI runners; mirror still passes OpenWrt's exact SHA256 check
           git config --global url."https://github.com/coreutils/gnulib.git".insteadOf "git://git.git.savannah.gnu.org/gnulib.git"
-          # Silence curl progress bars so error logs stay readable; fail fast on stalled mirrors
-          printf 'silent\nshow-error\nspeed-limit = 1000\nspeed-time = 20\nconnect-timeout = 10\nmax-time = 120\n' > "${HOME}/.curlrc"
+          # Silence curl progress bars so error logs stay readable; fail fast on stalled mirrors while allowing large tarballs
+          printf 'silent\nshow-error\nspeed-limit = 10000\nspeed-time = 20\nconnect-timeout = 10\nmax-time = 600\n' > "${HOME}/.curlrc"
 
+          mkdir -p dl
+          LEGACY_FILE="ath11k-legacy-firmware-2024-03-14~795809c7.tar.zst"
+          LEGACY_HASH="b55bf7204543c7ba87876e84788239b0e47ad62434c5b0d1169526cde36a9daa"
           PROBE=""
-          for u in \
-            "https://sources.cdn.openwrt.org/gnulib-2026.07.04~b22f5a30.tar.zst" \
-            "https://sources.openwrt.org/gnulib-2026.07.04~b22f5a30.tar.zst"; do
-            code="$(curl -o /dev/null -w '%{http_code} %{time_total}s' -I --max-time 10 "$u" 2>&1 || true)"
-            PROBE="${PROBE}${u##*/}@${u#https://} -> ${code} | "
-          done
-          echo "Mirror probe: ${PROBE}"
+          if [[ ! -f "dl/${LEGACY_FILE}" ]]; then
+            for base in \
+              "https://sources.cdn.openwrt.org" \
+              "https://sources.openwrt.org" \
+              "https://mirror-03.infra.openwrt.org/sources"; do
+              url="${base}/${LEGACY_FILE}"
+              res="$(curl -L -o "dl/${LEGACY_FILE}.tmp" -w 'code=%{http_code} size=%{size_download} time=%{time_total}s speed=%{speed_download}B/s' "$url" 2>&1 || true)"
+              PROBE="${PROBE}${base#https://}: ${res} | "
+              if [[ -f "dl/${LEGACY_FILE}.tmp" ]]; then
+                got="$(sha256sum "dl/${LEGACY_FILE}.tmp" | awk '{print $1}')"
+                if [[ "${got}" == "${LEGACY_HASH}" ]]; then
+                  mv "dl/${LEGACY_FILE}.tmp" "dl/${LEGACY_FILE}"
+                  PROBE="${PROBE}HASH_OK | "
+                  break
+                else
+                  rm -f "dl/${LEGACY_FILE}.tmp"
+                  PROBE="${PROBE}HASH_MISMATCH(${got:0:12}) | "
+                fi
+              fi
+            done
+          fi
+          echo "ath11k-legacy prefetch: ${PROBE}"
+          echo "::notice::PREFETCH ${PROBE}"
 
-          if ! timeout 240 make download -j"$(nproc)" V=s 2>&1 | tee /tmp/dl.log; then
-            echo "Parallel download failed or timed out; retrying sequentially (180s cap)..."
-            if ! timeout 180 make download -j1 V=s 2>&1 | tee /tmp/dl-retry.log; then
+          if ! timeout 600 make download -j"$(nproc)" V=s 2>&1 | tee /tmp/dl.log; then
+            echo "Parallel download failed or timed out; retrying sequentially (300s cap)..."
+            if ! timeout 300 make download -j1 V=s 2>&1 | tee /tmp/dl-retry.log; then
               STUCK="$(python3 - <<'PY'
           import re
           for path in ("/tmp/dl-retry.log", "/tmp/dl.log"):
@@ -221,28 +240,28 @@ jobs:
               entered = set(re.findall(r"Entering directory '[^']*?/openwrt/([^']+)'", txt))
               left = set(re.findall(r"Leaving directory '[^']*?/openwrt/([^']+)'", txt))
               active = sorted(entered - left)
-              errs = [l.strip() for l in txt.splitlines() if any(k in l for k in ("curl:", "fatal:", "ERROR:", "failed", "Hash mismatch", "Download failed", "Checking out files"))]
+              errs = [l.strip() for l in txt.splitlines() if any(k in l for k in ("curl:", "fatal:", "ERROR:", "failed", "Hash mismatch", "Download failed"))]
               print(f"[{path}] active={active[:10]} errs={errs[-8:]}")
           PY
               )"
               INFLIGHT="$(ls -1 dl/*.dl tmp/dl/* 2>/dev/null | head -n 15 | tr '\n' ' ' || true)"
               {
                 echo "### Download FAILED"
-                echo "Mirror probe: ${PROBE}"
+                echo "Prefetch: ${PROBE}"
                 echo "Inflight: ${INFLIGHT}"
                 echo '```text'
                 echo "${STUCK}"
                 tail -n 60 /tmp/dl-retry.log | tr '\r' '\n' | tail -n 60
                 echo '```'
               } >> "$GITHUB_STEP_SUMMARY"
-              MSG="PROBE: ${PROBE} || INFLIGHT: ${INFLIGHT} || ${STUCK}"
+              MSG="PREFETCH: ${PROBE} || INFLIGHT: ${INFLIGHT} || ${STUCK}"
               echo "::error::$(printf '%s' "${MSG}" | tr '\n' ' ' | cut -c1-3500)"
               exit 1
             fi
           fi
           rm -f "${HOME}/.curlrc"
           echo "Downloaded $(ls -1 dl | wc -l) files ($(du -sh dl | awk '{print $1}'))"
-          echo "::notice::DOWNLOAD_OK files=$(ls -1 dl | wc -l) size=$(du -sh dl | awk '{print $1}') probe=${PROBE}"
+          echo "::notice::DOWNLOAD_OK files=$(ls -1 dl | wc -l) size=$(du -sh dl | awk '{print $1}')"
 
       - name: Compile OpenWrt firmware
         working-directory: openwrt
