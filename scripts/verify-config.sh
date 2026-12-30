@@ -77,9 +77,15 @@ for variant in \
   forbid_enabled "$variant"
 done
 
-# 5. Required Dumb AP UI, ZRAM, diagnostics, and maintenance packages
-require_y "CONFIG_PACKAGE_luci-light"
-require_y "CONFIG_PACKAGE_luci-ssl"
+# 5. Atomic HTTPS LuCI, ZRAM, diagnostics, and maintenance packages
+require_y "CONFIG_PACKAGE_luci-mod-admin-full"
+require_y "CONFIG_PACKAGE_luci-theme-bootstrap"
+require_y "CONFIG_PACKAGE_luci-app-package-manager"
+require_y "CONFIG_PACKAGE_uhttpd"
+require_y "CONFIG_PACKAGE_uhttpd-mod-ubus"
+require_y "CONFIG_PACKAGE_libustream-mbedtls"
+require_y "CONFIG_PACKAGE_px5g-mbedtls"
+require_y "CONFIG_PACKAGE_rpcd-mod-rrdns"
 require_y "CONFIG_LUCI_LANG_zh_Hans"
 require_y "CONFIG_PACKAGE_luci-i18n-base-zh-cn"
 require_y "CONFIG_PACKAGE_iw-full"
@@ -115,13 +121,16 @@ if [[ "$MODE" != "seed" && "${EXPECT_VERSION_CODE:-true}" == "true" ]]; then
   fi
 fi
 
-# 8. Strictly forbid usteer, router/firewall/USB/ext4 bloat, and heavy third-party plugins
+# 8. Strictly forbid usteer, LuCI firewall metapackages, router/firewall/USB/ext4 bloat, and heavy plugins
 for unwanted in \
   CONFIG_PACKAGE_usteer \
   CONFIG_PACKAGE_luci-app-usteer \
   CONFIG_PACKAGE_luci-i18n-usteer-zh-cn \
   CONFIG_PACKAGE_luci \
+  CONFIG_PACKAGE_luci-ssl \
+  CONFIG_PACKAGE_luci-light \
   CONFIG_PACKAGE_luci-app-firewall \
+  CONFIG_PACKAGE_luci-proto-ppp \
   CONFIG_PACKAGE_firewall4 \
   CONFIG_PACKAGE_nftables \
   CONFIG_PACKAGE_kmod-nft-offload \

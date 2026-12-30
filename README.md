@@ -22,7 +22,7 @@
   - `0003-qualcommax-enable-cmcc-rax3000q-wifi-and-bdf.patch`：启用 DTS 双频无线并设 `qcom,ath11k-fw-memory-mode = <2>`，补充 `ipq50xx.mk` 依赖、`ipq-wifi-cmcc_rax3000q` 注册及 `11-ath11k-caldata`（`0x1000` / `0x26800`，长度 `0x20000`，调用 `ath11k_remove_regdomain`）。
   - `0004-qualcommax-rax3000q-single-rootfs-sysupgrade.patch`：适配 NWrt 110 MiB 单分区 `rootfs` 在线升级。
 - `scripts/pack-bdf.py`：**零闭源二进制入库**。构建时从锁定的 `SHD-ISAC/RAX3000QY-OpenWrt` Commit SHA（`7cc64ad0...`）提取 `bdwlan.b24` 与 `bdwlan.b60`，强制校验完整 64 位 SHA256 后，现场编码并回读验证 `board-cmcc_rax3000q.ipq5018` 与 `board-cmcc_rax3000q.qcn6122`。
-- `config/rax3000q.seed`：256 MiB 纯 Dumb AP 深度瘦身选包（`kmod-ath11k-smallbuffers` + `wpad-mbedtls` + `zram-swap` + `luci-light` + `luci-ssl` + 中文包 + `iw-full` + `openssh-sftp-server` + `uboot-envtools`；显式剔除 `usteer`、`firewall4`、`nftables`、`dnsmasq`、`odhcpd-ipv6only`、`libopenssl`、`kmod-usb3`、`e2fsprogs`、`ppp`）。
+- `config/rax3000q.seed`：256 MiB 纯 Dumb AP 深度瘦身选包（`kmod-ath11k-smallbuffers` + `wpad-mbedtls` + `zram-swap` + 原子化 HTTPS LuCI 组件：`luci-mod-admin-full` + `luci-theme-bootstrap` + `luci-app-package-manager` + `uhttpd` + `uhttpd-mod-ubus` + `libustream-mbedtls` + `px5g-mbedtls` + `rpcd-mod-rrdns` + 中文包 + `iw-full` + `openssh-sftp-server` + `uboot-envtools`；因上游 `luci-light` 强制依赖 `+luci-app-firewall` 与 `+luci-proto-ppp`，故禁用 `luci`/`luci-ssl`/`luci-light` 元包以彻底剔除 `firewall4`、`nftables`、`ppp` 及 `usteer`、`dnsmasq`、`odhcpd-ipv6only`、`libopenssl`、`kmod-usb3`、`e2fsprogs`）。
 - `scripts/verify-config.sh`：`make defconfig` 后的强校验门禁（支持 `--seed` 静态自测）。
 
 ## 深度瘦身与首次刷入注意事项

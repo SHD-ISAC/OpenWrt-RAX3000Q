@@ -157,7 +157,18 @@ jobs:
           EXPECT_CCACHE: ${{ inputs.use_ccache }}
         run: |
           chmod +x scripts/verify-config.sh
-          ./scripts/verify-config.sh openwrt/.config
+          if ! ./scripts/verify-config.sh openwrt/.config 2>&1 | tee /tmp/verify-config.log; then
+            {
+              echo "### verify-config.sh FAILED"
+              echo '```text'
+              cat /tmp/verify-config.log
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            while IFS= read -r line; do
+              echo "::error::${line}"
+            done < <(grep '^FAIL:' /tmp/verify-config.log || true)
+            exit 1
+          fi
 
       - name: Restore ccache
         if: ${{ inputs.use_ccache }}
@@ -183,7 +194,18 @@ jobs:
       - name: Compile OpenWrt firmware
         working-directory: openwrt
         run: |
-          make -j"$(nproc)" || make -j1 V=s
+          set -o pipefail
+          if ! (make -j"$(nproc)" 2>&1 | tee /tmp/build.log || make -j1 V=s 2>&1 | tee /tmp/build.log); then
+            {
+              echo "### Compile FAILED (last 100 lines)"
+              echo '```text'
+              tail -n 100 /tmp/build.log
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            ERR_TAIL="$(tail -n 30 /tmp/build.log | tr '\n' ' ' | cut -c1-3500)"
+            echo "::error::${ERR_TAIL}"
+            exit 1
+          fi
 
       - name: Show ccache statistics
         if: ${{ inputs.use_ccache }}
@@ -225,6 +247,49 @@ jobs:
           done
           cp -v openwrt/.config "${ASSET_DIR}/openwrt.config"
 
+          # Deep verification report (smallbuffers, board-2.bin, manifest)
+          SUMMARY="${ASSET_DIR}/build-verification.txt"
+          {
+            echo "openwrt_ref=${OPENWRT_REF}"
+            echo "openwrt_sha=${OPENWRT_SHA}"
+            echo "version_code=${CUSTOM_VERSION_CODE:-}"
+            echo ""
+            echo "=== Images ==="
+            ls -lh "${ASSET_DIR}"/*cmcc_rax3000q*
+            echo ""
+            echo "=== Rootfs board-2.bin ==="
+            ROOTFS_DIR="$(find openwrt/build_dir -maxdepth 4 -type d -name "root-qualcommax" | head -n 1 || true)"
+            if [[ -n "${ROOTFS_DIR}" ]]; then
+              for bf in \
+                "${ROOTFS_DIR}/lib/firmware/ath11k/IPQ5018/hw1.0/board-2.bin" \
+                "${ROOTFS_DIR}/lib/firmware/ath11k/QCN6122/hw1.0/board-2.bin"; do
+                if [[ -f "${bf}" ]]; then
+                  echo "OK: ${bf} ($(stat -c%s "${bf}") bytes, sha256=$(sha256sum "${bf}" | awk '{print $1}'))"
+                else
+                  echo "MISSING: ${bf}"
+                fi
+              done
+            else
+              echo "WARN: root-qualcommax not found"
+            fi
+            echo ""
+            echo "=== ath11k smallbuffers evidence ==="
+            if grep -rn "CONFIG_ATH11K_SMALLBUFFERS" openwrt/build_dir/target-aarch64_cortex-a53_musl/mac80211-smallbuffers/ 2>/dev/null | head -n 5; then
+              true
+            fi
+            find openwrt/build_dir -path "*mac80211-smallbuffers*/drivers/net/wireless/ath/ath11k/ath11k.ko" -exec ls -lh {} \; 2>/dev/null || true
+            find openwrt/build_dir -path "*mac80211-smallbuffers*/drivers/net/wireless/ath/ath11k/.ath11k*.cmd" -exec grep -o "DCONFIG_ATH11K_SMALLBUFFERS" {} \; 2>/dev/null | head -n 3 || true
+            echo ""
+            echo "=== Manifest checks ==="
+            MANIFEST="$(ls -1 "${TARGET_DIR}"/*.manifest | head -n 1)"
+            for pkg in kmod-ath11k-smallbuffers kmod-ath11k-ahb ath11k-firmware-ipq5018-qcn6122 ipq-wifi-cmcc_rax3000q wpad-mbedtls zram-swap kmod-zram luci-mod-admin-full uhttpd libustream-mbedtls px5g-mbedtls luci-i18n-base-zh-cn iw-full openssh-sftp-server uboot-envtools; do
+              echo "PRESENT? ${pkg}: $(grep -E "^${pkg} " "${MANIFEST}" || echo 'ABSENT')"
+            done
+            for pkg in kmod-ath11k firewall4 nftables dnsmasq usteer libopenssl luci-app-firewall luci-light luci-ssl ppp; do
+              echo "ABSENT?  ${pkg}: $(grep -E "^${pkg} " "${MANIFEST}" || echo 'OK_ABSENT')"
+            done
+          } | tee "${SUMMARY}"
+
           {
             echo "openwrt_ref=${OPENWRT_REF}"
             echo "openwrt_sha=${OPENWRT_SHA}"
@@ -242,6 +307,16 @@ jobs:
           BUILD_TAG="rax3000q-$(date -u +%Y%m%d)-${OPENWRT_SHA:0:8}"
           echo "build_tag=${BUILD_TAG}" >> "$GITHUB_OUTPUT"
           ls -lh "${ASSET_DIR}"
+          {
+            echo "### Build Verification Summary"
+            echo '```text'
+            cat "${SUMMARY}"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          # Emit concise notice annotation so results are readable via REST API too
+          NOTICE_MSG="$(awk 'BEGIN{ORS=" | "} /^openwrt_sha=|^version_code=|^OK: |^MISSING: |^PRESENT\? |^ABSENT\? |DCONFIG_ATH11K_SMALLBUFFERS|cmcc_rax3000q-/{print}' "${SUMMARY}" | cut -c1-3500)"
+          echo "::notice::${NOTICE_MSG}"
 
       - name: Upload firmware artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
