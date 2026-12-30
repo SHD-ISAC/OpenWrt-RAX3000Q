@@ -137,6 +137,8 @@ jobs:
             echo "CONFIG_DEVEL=y" >> .config
             echo "CONFIG_CCACHE=y" >> .config
           fi
+          # Skip unused Mesa3D Nouveau host tool (cbindgen-0.28.0-vendor.tar.zst)
+          echo "# CONFIG_USE_CBINDGEN is not set" >> .config
 
           BUILD_DATE="$(TZ=Asia/Shanghai date +'%y.%m.%d-%H.%M.%S')"
           REV="$(./scripts/getver.sh 2>/dev/null || true)"
@@ -151,6 +153,7 @@ jobs:
           echo "Injected CONFIG_VERSION_CODE=\"${CUSTOM_VERSION_CODE}\""
 
           make defconfig
+          echo "CBINDGEN state: $(grep 'USE_CBINDGEN' .config || echo 'not present')"
 
       - name: Verify final .config (anti-silent-drop gate)
         env:
@@ -248,25 +251,9 @@ jobs:
           echo "Mirror benchmark: ${BENCH}"
           echo "::notice::MIRROR_BENCH ${BENCH}"
 
-          # Best-effort prefetch of cbindgen-0.28.0-vendor.tar.zst from fast mirrors (let make download handle fallback if unavailable)
-          mkdir -p dl
-          CBINDGEN_FILE="cbindgen-0.28.0-vendor.tar.zst"
-          CBINDGEN_SHA="eadd868a2ce9ca38de7eeafdcec9c7065ef89b42b32f0839278d55f35c54d1ff"
-          if [[ ! -f "dl/${CBINDGEN_FILE}" ]]; then
-            for base in "https://sources.cdn.openwrt.org" "https://sources.immortalwrt.org" "https://sources.cdn.immortalwrt.org"; do
-              if curl -q -s -f -L --connect-timeout 6 --max-time 60 -o "dl/${CBINDGEN_FILE}.tmp" "${base}/${CBINDGEN_FILE}"; then
-                if [[ "$(sha256sum "dl/${CBINDGEN_FILE}.tmp" | awk '{print $1}')" == "${CBINDGEN_SHA}" ]]; then
-                  mv "dl/${CBINDGEN_FILE}.tmp" "dl/${CBINDGEN_FILE}"
-                  echo "::notice::CBINDGEN_OK mirror=${base#https://} size=$(stat -c%s "dl/${CBINDGEN_FILE}")"
-                  break
-                fi
-                rm -f "dl/${CBINDGEN_FILE}.tmp"
-              fi
-            done
-          fi
-
           # ath11k-legacy-firmware (~213 MB) only needs the ~4 MB IPQ5018/QCN6122 subdir for this board;
           # sparse-checkout at the exact pinned commit avoids multi-minute CDN stalls and zstd --ultra -20 recompression.
+          mkdir -p dl
           LEGACY_SUBDIR="ath11k-legacy-firmware-2024-03-14~795809c7"
           LEGACY_COMMIT="795809c7041582bd51bdfaa1f548b916ae8d4382"
           LEGACY_PATH="ath11k-firmware/IPQ5018_QCN6122_QCN6122/hw1.0/2.7.0.1/WLAN.HK.2.7.0.1-01744-QCAHKSWPL_SILICONZ-1"
