@@ -197,43 +197,54 @@ jobs:
           # Savannah git:// (port 9418) can stall indefinitely on CI runners; mirror still passes OpenWrt's exact SHA256 check
           git config --global url."https://github.com/coreutils/gnulib.git".insteadOf "git://git.git.savannah.gnu.org/gnulib.git"
           # Silence curl progress bars so error logs stay readable; fail fast on stalled mirrors
-          printf 'silent\nshow-error\nspeed-limit = 5000\nspeed-time = 15\nconnect-timeout = 8\nmax-time = 180\n' > "${HOME}/.curlrc"
+          printf 'silent\nshow-error\nspeed-limit = 10000\nspeed-time = 15\nconnect-timeout = 6\nmax-time = 180\n' > "${HOME}/.curlrc"
 
-          # Benchmark @OPENWRT mirrors with a 1 MiB range request and prioritize fastest healthy mirrors
-          TEST_FILE="gnulib-2026.07.04~b22f5a30.tar.zst"
+          # Benchmark OpenWrt sources mirrors (every file is still strictly SHA256-verified by OpenWrt PKG_HASH/PKG_MIRROR_HASH)
           BENCH="$(python3 - <<'PY'
           import subprocess, json
           mirrors = [
               "https://sources.cdn.openwrt.org",
               "https://sources.openwrt.org",
               "https://mirror2.openwrt.org/sources",
+              "https://downloads.openwrt.org/sources",
+              "https://archive.openwrt.org/sources",
+              "https://sources.cdn.immortalwrt.org",
+              "https://sources.immortalwrt.org",
+              "https://mirrors.aliyun.com/openwrt/sources",
+              "https://mirrors.ustc.edu.cn/openwrt/sources",
+              "https://mirrors.tuna.tsinghua.edu.cn/openwrt/sources",
           ]
           results = []
           for m in mirrors:
               url = f"{m}/gnulib-2026.07.04~b22f5a30.tar.zst"
               p = subprocess.run(
-                  ["curl", "-s", "-L", "-r", "0-1048575", "--max-time", "12", "-o", "/dev/null",
-                   "-w", "%{http_code} %{size_download} %{speed_download} %{time_total}", url],
+                  ["curl", "-s", "-L", "-r", "0-1048575", "--connect-timeout", "5", "--max-time", "8",
+                   "-o", "/dev/null", "-w", "%{http_code} %{size_download} %{speed_download} %{time_total}", url],
                   capture_output=True, text=True
               )
               parts = (p.stdout.strip() or "000 0 0 0").split()
-              code, sz, spd, t = parts[0], int(float(parts[1])), int(float(parts[2])), float(parts[3])
+              code = parts[0]
+              sz = int(float(parts[1])) if len(parts) > 1 else 0
+              spd = int(float(parts[2])) if len(parts) > 2 else 0
+              t = float(parts[3]) if len(parts) > 3 else 0.0
               ok = code in ("200", "206") and sz >= 65536
               results.append((ok, spd, code, sz, t, m))
           results.sort(key=lambda x: (x[0], x[1]), reverse=True)
-          ordered = [m for ok, spd, *_ , m in results if ok]
-          if ordered:
+          # Only force mirrors into localmirrors if they are genuinely fast (>=100 KB/s);
+          # otherwise let download.pl use fast upstream origins (@GNU, @KERNEL, @GITHUB) first!
+          fast = [m for ok, spd, *_, m in results if ok and spd >= 100000]
+          healthy = [m for ok, spd, *_, m in results if ok]
+          if fast:
               with open("scripts/localmirrors", "w") as f:
-                  for m in ordered:
+                  for m in fast:
                       f.write(m + "\n")
-              # Drop severely throttled mirrors (<50 KB/s) from projectsmirrors.json if at least one fast mirror exists
-              fast = [m for ok, spd, *_, m in results if ok and spd >= 50000]
-              if fast:
-                  pm_path = "scripts/projectsmirrors.json"
-                  pm = json.load(open(pm_path))
-                  pm["@OPENWRT"] = fast + [m for m in ordered if m not in fast]
-                  with open(pm_path, "w") as f:
-                      json.dump(pm, f, indent="\t")
+          # Update projectsmirrors.json @OPENWRT to skip dead (000/404) mirrors and order healthy ones fastest-first
+          if healthy:
+              pm_path = "scripts/projectsmirrors.json"
+              pm = json.load(open(pm_path))
+              pm["@OPENWRT"] = healthy
+              with open(pm_path, "w") as f:
+                  json.dump(pm, f, indent="\t")
           print(" | ".join(f"{m.split('//')[1]}:code={c},sz={sz},spd={spd}B/s,t={t}s" for ok, spd, c, sz, t, m in results))
           PY
           )"
