@@ -117,8 +117,12 @@ jobs:
       - name: Extract pinned BDF and pack ath11k board-2.bin files
         run: |
           set -euo pipefail
-          python3 scripts/pack-bdf.py --out-dir openwrt/package/firmware/ipq-wifi/files
-          ls -lh openwrt/package/firmware/ipq-wifi/files/
+          # OpenWrt Build/Prepare/Default copies ./src/. (not ./files/) into PKG_BUILD_DIR
+          # (the comment in package/firmware/ipq-wifi/Makefile mentioning "files" is stale).
+          python3 scripts/pack-bdf.py --out-dir openwrt/package/firmware/ipq-wifi/src
+          ls -lh openwrt/package/firmware/ipq-wifi/src/
+          echo "EXPECTED_IPQ5018_BOARD2_SHA=$(sha256sum openwrt/package/firmware/ipq-wifi/src/board-cmcc_rax3000q.ipq5018 | awk '{print $1}')" >> "$GITHUB_ENV"
+          echo "EXPECTED_QCN6122_BOARD2_SHA=$(sha256sum openwrt/package/firmware/ipq-wifi/src/board-cmcc_rax3000q.qcn6122 | awk '{print $1}')" >> "$GITHUB_ENV"
 
       - name: Update and install feeds
         working-directory: openwrt
@@ -382,6 +386,7 @@ jobs:
           cp -v openwrt/.config "${ASSET_DIR}/openwrt.config"
 
           # Deep verification report (smallbuffers, board-2.bin, manifest)
+          VERIFY_FAILED=0
           SUMMARY="${ASSET_DIR}/build-verification.txt"
           {
             echo "openwrt_ref=${OPENWRT_REF}"
@@ -394,32 +399,84 @@ jobs:
             echo "=== Rootfs board-2.bin ==="
             ROOTFS_DIR="$(find openwrt/build_dir -maxdepth 4 -type d -name "root-qualcommax" | head -n 1 || true)"
             if [[ -n "${ROOTFS_DIR}" ]]; then
-              for bf in \
-                "${ROOTFS_DIR}/lib/firmware/ath11k/IPQ5018/hw1.0/board-2.bin" \
-                "${ROOTFS_DIR}/lib/firmware/ath11k/QCN6122/hw1.0/board-2.bin"; do
+              for entry in \
+                "IPQ5018/hw1.0/board-2.bin:${EXPECTED_IPQ5018_BOARD2_SHA:-}" \
+                "QCN6122/hw1.0/board-2.bin:${EXPECTED_QCN6122_BOARD2_SHA:-}"; do
+                rel="${entry%%:*}"
+                exp_sha="${entry#*:}"
+                bf="${ROOTFS_DIR}/lib/firmware/ath11k/${rel}"
                 if [[ -f "${bf}" ]]; then
-                  echo "OK: ${bf} ($(stat -c%s "${bf}") bytes, sha256=$(sha256sum "${bf}" | awk '{print $1}'))"
+                  got_sha="$(sha256sum "${bf}" | awk '{print $1}')"
+                  if [[ -n "${exp_sha}" && "${got_sha}" != "${exp_sha}" ]]; then
+                    echo "MISMATCH: ${bf} (got=${got_sha}, expected=${exp_sha})"
+                    VERIFY_FAILED=1
+                  else
+                    echo "OK: ${bf} ($(stat -c%s "${bf}") bytes, sha256=${got_sha})"
+                  fi
                 else
                   echo "MISSING: ${bf}"
+                  VERIFY_FAILED=1
                 fi
               done
             else
-              echo "WARN: root-qualcommax not found"
+              echo "MISSING: root-qualcommax not found"
+              VERIFY_FAILED=1
             fi
             echo ""
             echo "=== ath11k smallbuffers evidence ==="
             find openwrt/build_dir -path "*mac80211-smallbuffers*/drivers/net/wireless/ath/ath11k/ath11k.ko" -exec ls -lh {} \; 2>/dev/null || true
-            find openwrt/build_dir -path "*mac80211-smallbuffers*/drivers/net/wireless/ath/ath11k/.ath11k*.cmd" -exec grep -o "DCONFIG_ATH11K_SMALLBUFFERS" {} \; 2>/dev/null | head -n 3 || true
+            SB_FLAGS="$(find openwrt/build_dir -path "*mac80211-smallbuffers*/drivers/net/wireless/ath/ath11k/.ath11k*.cmd" -exec grep -o "DCONFIG_ATH11K_SMALLBUFFERS" {} \; 2>/dev/null | head -n 3 || true)"
+            if [[ -n "${SB_FLAGS}" ]]; then
+              echo "${SB_FLAGS}"
+            else
+              echo "MISSING: DCONFIG_ATH11K_SMALLBUFFERS not found"
+              VERIFY_FAILED=1
+            fi
             echo ""
             echo "=== Manifest checks ==="
             MANIFEST="$(ls -1 "${TARGET_DIR}"/*.manifest | head -n 1)"
             for pkg in kmod-ath11k-smallbuffers kmod-ath11k-ahb ath11k-firmware-ipq5018-qcn6122 ipq-wifi-cmcc_rax3000q wpad-mbedtls zram-swap kmod-zram luci-mod-admin-full uhttpd libustream-mbedtls px5g-mbedtls luci-i18n-base-zh-cn iw-full openssh-sftp-server uboot-envtools; do
-              echo "PRESENT? ${pkg}: $(grep -E "^${pkg} " "${MANIFEST}" || echo 'ABSENT')"
+              if [[ "${pkg}" == "libustream-mbedtls" ]]; then
+                pat="^libustream-mbedtls[0-9]* "
+              else
+                pat="^${pkg} "
+              fi
+              hit="$(grep -E "${pat}" "${MANIFEST}" || true)"
+              if [[ -n "${hit}" ]]; then
+                echo "PRESENT? ${pkg}: ${hit}"
+              else
+                echo "PRESENT? ${pkg}: ABSENT"
+                VERIFY_FAILED=1
+              fi
             done
             for pkg in kmod-ath11k firewall4 nftables dnsmasq usteer libopenssl luci-app-firewall luci-light luci-ssl ppp; do
-              echo "ABSENT?  ${pkg}: $(grep -E "^${pkg} " "${MANIFEST}" || echo 'OK_ABSENT')"
+              if [[ "${pkg}" == "libopenssl" ]]; then
+                pat="^libopenssl"
+              else
+                pat="^${pkg} "
+              fi
+              hit="$(grep -E "${pat}" "${MANIFEST}" || true)"
+              if [[ -n "${hit}" ]]; then
+                echo "ABSENT?  ${pkg}: UNEXPECTED(${hit})"
+                VERIFY_FAILED=1
+              else
+                echo "ABSENT?  ${pkg}: OK_ABSENT"
+              fi
             done
+            echo "VERIFY_FAILED=${VERIFY_FAILED}"
           } | tee "${SUMMARY}"
+
+          if grep -q '^VERIFY_FAILED=1$' "${SUMMARY}"; then
+            {
+              echo "### Build Verification FAILED"
+              echo '```text'
+              cat "${SUMMARY}"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            ERR_MSG="$(awk 'BEGIN{ORS=" | "} /^MISSING: |^MISMATCH: |ABSENT$|UNEXPECTED\(/{print}' "${SUMMARY}" | cut -c1-3500)"
+            echo "::error::VERIFY_FAILED: ${ERR_MSG}"
+            exit 1
+          fi
 
           {
             echo "openwrt_ref=${OPENWRT_REF}"
@@ -445,7 +502,7 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
-          NOTICE_MSG="$(awk 'BEGIN{ORS=" | "} /^openwrt_sha=|^version_code=|^OK: |^MISSING: |^PRESENT\? |^ABSENT\? |DCONFIG_ATH11K_SMALLBUFFERS|cmcc_rax3000q-/{print}' "${SUMMARY}" | cut -c1-3500)"
+          NOTICE_MSG="$(awk 'BEGIN{ORS=" | "} /^openwrt_sha=|^version_code=|^OK: |^MISSING: |^MISMATCH: |^PRESENT\? |^ABSENT\? |DCONFIG_ATH11K_SMALLBUFFERS|cmcc_rax3000q-/{print}' "${SUMMARY}" | cut -c1-3500)"
           echo "::notice::${NOTICE_MSG}"
 
       - name: Upload firmware artifacts

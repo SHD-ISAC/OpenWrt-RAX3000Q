@@ -323,7 +323,7 @@ def download_nwrt_image(dest: str) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Extract and pack ath11k board-2.bin for CMCC RAX3000Q/QY")
-    parser.add_argument("--out-dir", required=True, help="Output directory (e.g. openwrt/package/firmware/ipq-wifi/files)")
+    parser.add_argument("--out-dir", required=True, help="Output directory (e.g. openwrt/package/firmware/ipq-wifi/src)")
     parser.add_argument("--nwrt-image", help="Optional local path to pinned NWrt factory image")
     parser.add_argument("--b24", help="Optional local path to pre-extracted bdwlan.b24")
     parser.add_argument("--b60", help="Optional local path to pre-extracted bdwlan.b60")
