@@ -1,0 +1,109 @@
+diff --git a/package/firmware/ipq-wifi/Makefile b/package/firmware/ipq-wifi/Makefile
+index 8efc744..92da178 100644
+--- a/package/firmware/ipq-wifi/Makefile
++++ b/package/firmware/ipq-wifi/Makefile
+@@ -42,6 +42,7 @@ ALLWIFIBOARDS:= \
+ 	buffalo_wxr-5950ax12 \
+ 	cambiumnetworks_xe34 \
+ 	cmcc_mr3000d-ci \
++	cmcc_rax3000q \
+ 	cmcc_rm2-6 \
+ 	compex_wpq873 \
+ 	dynalink_dl-wrx36 \
+@@ -271,6 +272,7 @@ $(eval $(call generate-ipq-wifi-package,avm_fritzbox-4050,AVM FRITZ!Box 4050))
+ $(eval $(call generate-ipq-wifi-package,buffalo_wxr-5950ax12,Buffalo WXR-5950AX12))
+ $(eval $(call generate-ipq-wifi-package,cambiumnetworks_xe34,Cambium Networks XE3-4))
+ $(eval $(call generate-ipq-wifi-package,cmcc_mr3000d-ci,CMCC MR3000D-CI))
++$(eval $(call generate-ipq-wifi-package,cmcc_rax3000q,CMCC RAX3000Q))
+ $(eval $(call generate-ipq-wifi-package,cmcc_rm2-6,CMCC RM2-6))
+ $(eval $(call generate-ipq-wifi-package,compex_wpq873,Compex WPQ-873))
+ $(eval $(call generate-ipq-wifi-package,dynalink_dl-wrx36,Dynalink DL-WRX36))
+diff --git a/target/linux/qualcommax/dts/ipq5018-rax3000q.dts b/target/linux/qualcommax/dts/ipq5018-rax3000q.dts
+index d4e730f..b04cdc7 100644
+--- a/target/linux/qualcommax/dts/ipq5018-rax3000q.dts
++++ b/target/linux/qualcommax/dts/ipq5018-rax3000q.dts
+@@ -317,10 +317,10 @@
+ 	};
+ };
+ 
+-//256M RAM is too small for ath11k, so WiFi is disabled to prevent OOM.
++/* Enabled with kmod-ath11k-smallbuffers and fw-memory-mode = <2> (matches NWrt QSDK DTB). */
+ 
+ &q6v5_wcss {
+-	status = "disabled";
++	status = "okay";
+ 	/* The QCN6102 radio should map to UPD ID 2. Without       */
+ 	/* bootargs, the firmware will expect it to be on UPD ID 3 */
+ 
+@@ -329,27 +329,26 @@
+ 		     /*      PD id: */ 2
+ 		     /* reset GPIO: */ 27
+ 		     /*   reserved: */ 0 0>;
+-
+ };
+ 
+ &wifi {
+ 	// IPQ5018
+-	status = "disabled";
++	status = "okay";
+ 
+ 	qcom,rproc = <&q6_wcss_pd1>;
+ 	qcom,calibration-variant = "CMCC-RAX3000Q";
+-	qcom,ath11k-fw-memory-mode = <1>;
++	qcom,ath11k-fw-memory-mode = <2>;
+ 	qcom,bdf-addr = <0x4c400000>;
+ };
+ 
+ &wifi1 {
+ 	// QCN6102 5G
+-	status = "disabled";
++	status = "okay";
+ 
+ 	qcom,rproc = <&q6_wcss_pd2>;
+ 	qcom,userpd-subsys-name = "q6v5_wcss_userpd2";
+ 	qcom,calibration-variant = "CMCC-RAX3000Q";
+-	qcom,ath11k-fw-memory-mode = <1>;
++	qcom,ath11k-fw-memory-mode = <2>;
+ 	qcom,bdf-addr = <0x4d100000>;
+ 	qcom,m3-dump-addr = <0x4df00000>;
+ };
+diff --git a/target/linux/qualcommax/image/ipq50xx.mk b/target/linux/qualcommax/image/ipq50xx.mk
+index 534bc43..7754fe1 100644
+--- a/target/linux/qualcommax/image/ipq50xx.mk
++++ b/target/linux/qualcommax/image/ipq50xx.mk
+@@ -119,6 +119,9 @@ define Device/cmcc_rax3000q
+ 	PAGESIZE := 2048
+ 	IMAGE_SIZE := 59392k
+ 	NAND_SIZE := 128m
++	DEVICE_PACKAGES := kmod-ath11k-smallbuffers \
++		ath11k-firmware-ipq5018-qcn6122 \
++		ipq-wifi-cmcc_rax3000q
+ endef
+ TARGET_DEVICES += cmcc_rax3000q
+ 
+diff --git a/target/linux/qualcommax/ipq50xx/base-files/etc/hotplug.d/firmware/11-ath11k-caldata b/target/linux/qualcommax/ipq50xx/base-files/etc/hotplug.d/firmware/11-ath11k-caldata
+index b0e6af9..bbb2c2c 100644
+--- a/target/linux/qualcommax/ipq50xx/base-files/etc/hotplug.d/firmware/11-ath11k-caldata
++++ b/target/linux/qualcommax/ipq50xx/base-files/etc/hotplug.d/firmware/11-ath11k-caldata
+@@ -24,6 +24,10 @@ case "$FIRMWARE" in
+ 		ath11k_set_macflag
+ 		ath11k_remove_regdomain
+ 		;;
++	cmcc,rax3000q)
++		caldata_extract "0:art" 0x1000 0x20000
++		ath11k_remove_regdomain
++		;;
+ 	elecom,wrc-x3000gs2|\
+ 	elecom,wrc-x3000gst2|\
+ 	iodata,wn-dax3000gr|\
+@@ -123,6 +127,10 @@ case "$FIRMWARE" in
+ 		ath11k_remove_regdomain
+ 		ath11k_set_macflag
+ 		;;
++	cmcc,rax3000q)
++		caldata_extract "0:art" 0x26800 0x20000
++		ath11k_remove_regdomain
++		;;
+ 	elecom,wrc-x3000gs2|\
+ 	elecom,wrc-x3000gst2|\
+ 	iodata,wn-dax3000gr|\
