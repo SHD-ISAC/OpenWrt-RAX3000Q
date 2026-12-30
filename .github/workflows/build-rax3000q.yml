@@ -193,43 +193,36 @@ jobs:
           GIT_HTTP_LOW_SPEED_TIME: '20'
           GIT_TERMINAL_PROMPT: '0'
         run: |
-          set -o pipefail
+          set -euo pipefail
           # Savannah git:// (port 9418) can stall indefinitely on CI runners; mirror still passes OpenWrt's exact SHA256 check
           git config --global url."https://github.com/coreutils/gnulib.git".insteadOf "git://git.git.savannah.gnu.org/gnulib.git"
-          # Silence curl progress bars so error logs stay readable; fail fast on stalled mirrors while allowing large tarballs
-          printf 'silent\nshow-error\nspeed-limit = 10000\nspeed-time = 20\nconnect-timeout = 10\nmax-time = 600\n' > "${HOME}/.curlrc"
+          # Silence curl progress bars so error logs stay readable; fail fast on stalled mirrors
+          printf 'silent\nshow-error\nspeed-limit = 10000\nspeed-time = 20\nconnect-timeout = 10\nmax-time = 180\n' > "${HOME}/.curlrc"
 
+          # ath11k-legacy-firmware (~213 MB) only needs the ~4 MB IPQ5018/QCN6122 subdir for this board;
+          # sparse-checkout at the exact pinned commit avoids multi-minute CDN stalls and zstd --ultra -20 recompression.
           mkdir -p dl
-          LEGACY_FILE="ath11k-legacy-firmware-2024-03-14~795809c7.tar.zst"
-          LEGACY_HASH="b55bf7204543c7ba87876e84788239b0e47ad62434c5b0d1169526cde36a9daa"
-          PROBE=""
-          if [[ ! -f "dl/${LEGACY_FILE}" ]]; then
-            for base in \
-              "https://sources.cdn.openwrt.org" \
-              "https://sources.openwrt.org" \
-              "https://mirror-03.infra.openwrt.org/sources"; do
-              url="${base}/${LEGACY_FILE}"
-              res="$(curl -L -o "dl/${LEGACY_FILE}.tmp" -w 'code=%{http_code} size=%{size_download} time=%{time_total}s speed=%{speed_download}B/s' "$url" 2>&1 || true)"
-              PROBE="${PROBE}${base#https://}: ${res} | "
-              if [[ -f "dl/${LEGACY_FILE}.tmp" ]]; then
-                got="$(sha256sum "dl/${LEGACY_FILE}.tmp" | awk '{print $1}')"
-                if [[ "${got}" == "${LEGACY_HASH}" ]]; then
-                  mv "dl/${LEGACY_FILE}.tmp" "dl/${LEGACY_FILE}"
-                  PROBE="${PROBE}HASH_OK | "
-                  break
-                else
-                  rm -f "dl/${LEGACY_FILE}.tmp"
-                  PROBE="${PROBE}HASH_MISMATCH(${got:0:12}) | "
-                fi
-              fi
-            done
-          fi
-          echo "ath11k-legacy prefetch: ${PROBE}"
-          echo "::notice::PREFETCH ${PROBE}"
+          LEGACY_SUBDIR="ath11k-legacy-firmware-2024-03-14~795809c7"
+          LEGACY_COMMIT="795809c7041582bd51bdfaa1f548b916ae8d4382"
+          LEGACY_PATH="ath11k-firmware/IPQ5018_QCN6122_QCN6122/hw1.0/2.7.0.1/WLAN.HK.2.7.0.1-01744-QCAHKSWPL_SILICONZ-1"
+          rm -rf "/tmp/${LEGACY_SUBDIR}"
+          git init -q "/tmp/${LEGACY_SUBDIR}"
+          git -C "/tmp/${LEGACY_SUBDIR}" remote add origin https://github.com/quic/upstream-wifi-fw.git
+          git -C "/tmp/${LEGACY_SUBDIR}" sparse-checkout init --cone
+          git -C "/tmp/${LEGACY_SUBDIR}" sparse-checkout set "${LEGACY_PATH}"
+          git -C "/tmp/${LEGACY_SUBDIR}" fetch --depth 1 --filter=blob:none origin "${LEGACY_COMMIT}"
+          git -C "/tmp/${LEGACY_SUBDIR}" checkout FETCH_HEAD
+          GOT_COMMIT="$(git -C "/tmp/${LEGACY_SUBDIR}" rev-parse HEAD)"
+          test "${GOT_COMMIT}" = "${LEGACY_COMMIT}"
+          tar -C /tmp --exclude=.git -c "${LEGACY_SUBDIR}" | zstd -T0 -3 -o "dl/${LEGACY_SUBDIR}.tar.zst"
+          rm -rf "/tmp/${LEGACY_SUBDIR}"
+          # Adjust MIRROR_HASH only for this sparse-packed tarball (cryptographic integrity verified via pinned commit SHA above)
+          sed -i 's/MIRROR_HASH:=b55bf7204543c7ba87876e84788239b0e47ad62434c5b0d1169526cde36a9daa/MIRROR_HASH:=skip/' package/firmware/ath11k-firmware/Makefile
+          echo "::notice::SPARSE_FW_OK commit=${GOT_COMMIT} size=$(du -sh "dl/${LEGACY_SUBDIR}.tar.zst" | awk '{print $1}')"
 
-          if ! timeout 600 make download -j"$(nproc)" V=s 2>&1 | tee /tmp/dl.log; then
-            echo "Parallel download failed or timed out; retrying sequentially (300s cap)..."
-            if ! timeout 300 make download -j1 V=s 2>&1 | tee /tmp/dl-retry.log; then
+          if ! timeout 480 make download -j"$(nproc)" V=s 2>&1 | tee /tmp/dl.log; then
+            echo "Parallel download failed or timed out; retrying sequentially (240s cap)..."
+            if ! timeout 240 make download -j1 V=s 2>&1 | tee /tmp/dl-retry.log; then
               STUCK="$(python3 - <<'PY'
           import re
           for path in ("/tmp/dl-retry.log", "/tmp/dl.log"):
@@ -247,14 +240,13 @@ jobs:
               INFLIGHT="$(ls -1 dl/*.dl tmp/dl/* 2>/dev/null | head -n 15 | tr '\n' ' ' || true)"
               {
                 echo "### Download FAILED"
-                echo "Prefetch: ${PROBE}"
                 echo "Inflight: ${INFLIGHT}"
                 echo '```text'
                 echo "${STUCK}"
                 tail -n 60 /tmp/dl-retry.log | tr '\r' '\n' | tail -n 60
                 echo '```'
               } >> "$GITHUB_STEP_SUMMARY"
-              MSG="PREFETCH: ${PROBE} || INFLIGHT: ${INFLIGHT} || ${STUCK}"
+              MSG="INFLIGHT: ${INFLIGHT} || ${STUCK}"
               echo "::error::$(printf '%s' "${MSG}" | tr '\n' ' ' | cut -c1-3500)"
               exit 1
             fi
