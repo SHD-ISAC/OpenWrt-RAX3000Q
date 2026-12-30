@@ -251,6 +251,10 @@ jobs:
           echo "Mirror benchmark: ${BENCH}"
           echo "::notice::MIRROR_BENCH ${BENCH}"
 
+          # Drop unused Mesa3D Nouveau host tool cbindgen from tools/Makefile (zero other references in openwrt/openwrt;
+          # openwrt's make download otherwise tries to pull cbindgen-0.28.0-vendor.tar.zst from throttled sources.openwrt.org).
+          sed -i '/cbindgen/d' tools/Makefile
+
           # ath11k-legacy-firmware (~213 MB) only needs the ~4 MB IPQ5018/QCN6122 subdir for this board;
           # sparse-checkout at the exact pinned commit avoids multi-minute CDN stalls and zstd --ultra -20 recompression.
           mkdir -p dl
