@@ -124,6 +124,15 @@ jobs:
           echo "EXPECTED_IPQ5018_BOARD2_SHA=$(sha256sum openwrt/package/firmware/ipq-wifi/src/board-cmcc_rax3000q.ipq5018 | awk '{print $1}')" >> "$GITHUB_ENV"
           echo "EXPECTED_QCN6122_BOARD2_SHA=$(sha256sum openwrt/package/firmware/ipq-wifi/src/board-cmcc_rax3000q.qcn6122 | awk '{print $1}')" >> "$GITHUB_ENV"
 
+      - name: Copy custom rootfs overlay files
+        run: |
+          set -euo pipefail
+          if [[ -d files ]]; then
+            mkdir -p openwrt/files
+            cp -a files/. openwrt/files/
+            find openwrt/files -type f -exec ls -la {} +
+          fi
+
       - name: Update and install feeds
         working-directory: openwrt
         run: |
@@ -421,6 +430,29 @@ jobs:
             else
               echo "MISSING: root-qualcommax not found"
               VERIFY_FAILED=1
+            fi
+            echo ""
+            echo "=== Rootfs Wi-Fi MAC persistence ==="
+            if [[ -n "${ROOTFS_DIR}" ]]; then
+              KEEP_FILE="${ROOTFS_DIR}/lib/upgrade/keep.d/rax3000q-wifi-mac"
+              if [[ -f "${KEEP_FILE}" ]] &&
+                 grep -qxF '/etc/ath11k-mac-2g' "${KEEP_FILE}" &&
+                 grep -qxF '/etc/ath11k-mac-5g' "${KEEP_FILE}"; then
+                echo "OK: ${KEEP_FILE} contains /etc/ath11k-mac-2g and /etc/ath11k-mac-5g"
+              else
+                echo "MISSING: ${KEEP_FILE} missing or incomplete"
+                VERIFY_FAILED=1
+              fi
+              CALDATA_FILE="${ROOTFS_DIR}/etc/hotplug.d/firmware/11-ath11k-caldata"
+              if [[ -f "${CALDATA_FILE}" ]] &&
+                 grep -qF 'ath11k-mac-2g' "${CALDATA_FILE}" &&
+                 grep -qF 'ath11k-mac-5g' "${CALDATA_FILE}" &&
+                 grep -qF 'ath11k_patch_mac' "${CALDATA_FILE}"; then
+                echo "OK: ${CALDATA_FILE} contains ath11k-mac-2g, ath11k-mac-5g, and ath11k_patch_mac"
+              else
+                echo "MISSING: ${CALDATA_FILE} missing MAC persistence logic"
+                VERIFY_FAILED=1
+              fi
             fi
             echo ""
             echo "=== ath11k smallbuffers evidence ==="

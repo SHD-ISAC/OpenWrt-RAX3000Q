@@ -82,26 +82,78 @@ index 534bc43..7754fe1 100644
  TARGET_DEVICES += cmcc_rax3000q
  
 diff --git a/target/linux/qualcommax/ipq50xx/base-files/etc/hotplug.d/firmware/11-ath11k-caldata b/target/linux/qualcommax/ipq50xx/base-files/etc/hotplug.d/firmware/11-ath11k-caldata
-index b0e6af9..bbb2c2c 100644
+index b0e6af9..1d7b942 100644
 --- a/target/linux/qualcommax/ipq50xx/base-files/etc/hotplug.d/firmware/11-ath11k-caldata
 +++ b/target/linux/qualcommax/ipq50xx/base-files/etc/hotplug.d/firmware/11-ath11k-caldata
-@@ -24,6 +24,10 @@ case "$FIRMWARE" in
+@@ -6,6 +6,41 @@
+ 
+ board=$(board_name)
+ 
++rax3000q_get_or_create_mac() {
++	local mac_file="$1"
++	local byte_or="$2"
++	local mac=""
++	local cr=""
++	local b0=""
++	local tmp=""
++
++	if [ -r "$mac_file" ]; then
++		IFS= read -r mac < "$mac_file" 2>/dev/null || true
++		cr=$(printf '\r')
++		mac=${mac%"$cr"}
++		mac=$(printf '%s' "$mac" | tr 'A-F' 'a-f')
++		if [ "$mac" != "00:00:00:00:00:00" ] && \
++		   printf '%s\n' "$mac" | grep -qE '^[0-9a-f][02468ace]:([0-9a-f]{2}:){4}[0-9a-f]{2}$'; then
++			printf '%s\n' "$mac"
++			return 0
++		fi
++	fi
++
++	set -- $(dd if=/dev/urandom bs=6 count=1 2>/dev/null | hexdump -v -e '1/1 "%02x "')
++	[ $# -eq 6 ] || return 1
++	b0=$(printf '%02x' "$(( (0x$1 & 0xf8) | byte_or ))")
++	mac="${b0}:$2:$3:$4:$5:$6"
++
++	tmp="${mac_file}.tmp.$$"
++	if printf '%s\n' "$mac" > "$tmp" 2>/dev/null; then
++		mv -f "$tmp" "$mac_file" 2>/dev/null || rm -f "$tmp" 2>/dev/null || true
++	else
++		rm -f "$tmp" 2>/dev/null || true
++	fi
++
++	printf '%s\n' "$mac"
++}
++
+ case "$FIRMWARE" in
+ "ath11k/IPQ5018/hw1.0/cal-ahb-c000000.wifi.bin")
+ 	case "$board" in
+@@ -24,6 +59,15 @@ case "$FIRMWARE" in
  		ath11k_set_macflag
  		ath11k_remove_regdomain
  		;;
 +	cmcc,rax3000q)
 +		caldata_extract "0:art" 0x1000 0x20000
++		wlan_mac="$(rax3000q_get_or_create_mac /etc/ath11k-mac-2g 0x02)"
++		if [ -n "$wlan_mac" ]; then
++			ath11k_patch_mac "$wlan_mac" 0
++			ath11k_set_macflag
++		fi
 +		ath11k_remove_regdomain
 +		;;
  	elecom,wrc-x3000gs2|\
  	elecom,wrc-x3000gst2|\
  	iodata,wn-dax3000gr|\
-@@ -123,6 +127,10 @@ case "$FIRMWARE" in
+@@ -123,6 +167,15 @@ case "$FIRMWARE" in
  		ath11k_remove_regdomain
  		ath11k_set_macflag
  		;;
 +	cmcc,rax3000q)
 +		caldata_extract "0:art" 0x26800 0x20000
++		wlan_mac="$(rax3000q_get_or_create_mac /etc/ath11k-mac-5g 0x06)"
++		if [ -n "$wlan_mac" ]; then
++			ath11k_patch_mac "$wlan_mac" 0
++			ath11k_set_macflag
++		fi
 +		ath11k_remove_regdomain
 +		;;
  	elecom,wrc-x3000gs2|\
